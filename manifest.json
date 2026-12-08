@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "0.3.1",
-  "size": 769082,
-  "sha256": "f0d85919c1394c8dcc13936e9517513008ddaca2d49f68c40c69501ecb544143",
+  "version": "0.3.2",
+  "size": 774243,
+  "sha256": "373f270082f6f9b14ad37b3ed7a028ea6480412435741698ba373f730c0a45da",
   "artifact": {
     "kind": "base64",
     "parts": [
-      "release-0.3.1-000.b64",
-      "release-0.3.1-001.b64",
-      "release-0.3.1-002.b64",
-      "release-0.3.1-003.b64"
+      "release-0.3.2-000.b64",
+      "release-0.3.2-001.b64",
+      "release-0.3.2-002.b64",
+      "release-0.3.2-003.b64"
     ]
   }
 }
