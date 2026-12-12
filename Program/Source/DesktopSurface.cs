@@ -321,6 +321,7 @@ namespace DesktopScenes
                     if(painted<12 || outside!=0) failures.Add("native dock icon drawing: "+glyph+" muted="+muted);
                 }
             }
+            failures.AddRange(RunningTaskStrip.SelfTest());
             return failures.ToArray();
         }
 
@@ -954,6 +955,7 @@ namespace DesktopScenes
             readonly string device;
             readonly TableLayoutPanel layout;
             readonly DockButton start, search, files, browser, games, happ, network, sound, mic, clock, battery, gear;
+            readonly RunningTaskStrip tasks;
             readonly ToolTip tips = new ToolTip();
             readonly CornerFringe corners;
             string geometryKey;
@@ -971,7 +973,7 @@ namespace DesktopScenes
                 FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual;
                 AutoScaleMode = AutoScaleMode.None; TopMost = true; BackColor = Theme.Base;
                 DoubleBuffered = true;
-                layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, ColumnCount = 12, BackColor = Theme.Base, Margin = Padding.Empty, Padding = Padding.Empty };
+                layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, ColumnCount = 13, BackColor = Theme.Base, Margin = Padding.Empty, Padding = Padding.Empty };
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
                 start = Make("start", "Пуск", delegate { manager.ToggleLauncher(device); }); start.Primary = true;
                 search = Make("search", "Поиск приложений и действий", delegate { manager.ToggleSearch(device); });
@@ -990,9 +992,12 @@ namespace DesktopScenes
                 for (int i = 0; i < buttons.Length; i++)
                 {
                     layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f/buttons.Length));
-                    layout.Controls.Add(buttons[i], i, 0);
+                    layout.Controls.Add(buttons[i], i < 6 ? i : i + 1, 0);
                     tips.SetToolTip(buttons[i], buttons[i].Text);
                 }
+                tasks = new RunningTaskStrip(device) { Dock = DockStyle.Fill, Margin = Padding.Empty };
+                layout.ColumnStyles.Insert(6,new ColumnStyle(SizeType.Percent,40));
+                layout.Controls.Add(tasks,6,0);
                 tips.InitialDelay = 300; tips.AutoPopDelay = 3500;
                 tips.SetToolTip(happ, "Открыть HAPP; состояние VPN здесь не определяется");
                 corners = new CornerFringe(this, delegate { return Px(18,dockScale); }, false);
@@ -1014,7 +1019,7 @@ namespace DesktopScenes
             {
                 float scale = DesktopSurfaceManager.MonitorScale(s); Rectangle work = s.WorkingArea;
                 int border = Px(10,scale);
-                int w = Math.Max(1,Math.Min(Px(p.widgets ? 730 : 645,scale),work.Width-border*2));
+                int w = Math.Max(1,work.Width-border*2);
                 int h = Math.Max(1,Math.Min(Px(58,scale),work.Height-border*2));
                 Color newAccent=Theme.Accent(p.accent);
                 string key=String.Join("|",new[]{work.X.ToString(),work.Y.ToString(),work.Width.ToString(),work.Height.ToString(),w.ToString(),h.ToString(),p.widgets.ToString(),newAccent.ToArgb().ToString(),scale.ToString(CultureInfo.InvariantCulture)});
@@ -1027,11 +1032,14 @@ namespace DesktopScenes
                     battery.Visible=p.widgets;
                     layout.ColumnStyles.Clear();
                     var weights=Weights(p.widgets); var total=weights.Sum();
-                    for(int i=0;i<weights.Length;i++) layout.ColumnStyles.Add(weights[i]==0 ? new ColumnStyle(SizeType.Absolute,0) : new ColumnStyle(SizeType.Percent,weights[i]*100f/total));
+                    float controls = Math.Min(75f, 100f * Px(p.widgets?690:610,scale) / Math.Max(1,w));
+                    for(int i=0;i<weights.Length;i++){if(i==6)layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f-controls));layout.ColumnStyles.Add(weights[i]==0?new ColumnStyle(SizeType.Absolute,0):new ColumnStyle(SizeType.Percent,weights[i]*controls/total));}
+                    tasks.SetStyle(scale,accent);
                     foreach(var b in Buttons){b.AccentColor=accent;b.UiScale=scale;b.Margin=new Padding(Px(2,scale));b.Invalidate();}
                     layout.ResumeLayout(true);ResumeLayout(true);
                     corners.Sync();
                 }
+                tasks.RefreshTasks();
                 string time=DateTime.Now.ToString("HH:mm",CultureInfo.InvariantCulture);
                 string date=DateTime.Now.ToString("dddd, dd MMMM yyyy",CultureInfo.GetCultureInfo("ru-RU"));
                 clock.SetReadout(time,"Время "+time+", "+date);tips.SetToolTip(clock,date);
