@@ -322,6 +322,7 @@ namespace DesktopScenes
                 }
             }
             failures.AddRange(RunningTaskStrip.SelfTest());
+            failures.AddRange(TaskbarWorkArea.SelfTest());
             return failures.ToArray();
         }
 
@@ -956,6 +957,7 @@ namespace DesktopScenes
             readonly TableLayoutPanel layout;
             readonly DockButton start, search, files, browser, games, happ, network, sound, mic, clock, battery, gear;
             readonly RunningTaskStrip tasks;
+            readonly TaskbarWorkArea appbar = new TaskbarWorkArea();
             readonly ToolTip tips = new ToolTip();
             readonly CornerFringe corners;
             string geometryKey;
@@ -1019,6 +1021,8 @@ namespace DesktopScenes
             {
                 float scale = DesktopSurfaceManager.MonitorScale(s); Rectangle work = s.WorkingArea;
                 int border = Px(10,scale);
+                Rectangle reserved;
+                if(Visible && appbar.TryReserve(Handle,s.Bounds,Px(58,scale)+border*2,out reserved)) work=reserved;
                 int w = Math.Max(1,work.Width-border*2);
                 int h = Math.Max(1,Math.Min(Px(58,scale),work.Height-border*2));
                 Color newAccent=Theme.Accent(p.accent);
@@ -1083,11 +1087,15 @@ namespace DesktopScenes
                 menu.Show(battery, new Point(0, 0), ToolStripDropDownDirection.AboveRight);
             }
 
+            // Reserve actual Windows work area while the dock is visible; release it for games or exit.
+            protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible)appbar.Release();geometryKey=null;}
+            protected override void OnHandleDestroyed(EventArgs e){appbar.Release();base.OnHandleDestroyed(e);}
+            protected override void WndProc(ref Message m){if(appbar.IsPositionChange(m.Msg,m.WParam))appbar.InvalidatePosition();base.WndProc(ref m);}
             // Single silhouette: no second inset contour conflicting with the rounded region.
             protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);}
             protected override void Dispose(bool disposing)
             {
-                if (disposing) { if (corners != null) corners.Dispose(); tips.Dispose(); }
+                if (disposing) { appbar.Release(); if (corners != null) corners.Dispose(); tips.Dispose(); }
                 base.Dispose(disposing);
             }
         }

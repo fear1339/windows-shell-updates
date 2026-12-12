@@ -37,6 +37,8 @@ namespace DesktopScenes
         ContextMenuStrip openMenu;
         static List<WindowItem> cached = new List<WindowItem>();
         static DateTime lastScan = DateTime.MinValue;
+        static readonly object scanGate=new object();
+        static bool scanning;
 
         public RunningTaskStrip(string device)
         {
@@ -80,13 +82,22 @@ namespace DesktopScenes
         public void RefreshTasks()
         {
             if(IsDisposed||rebuilding) return;
-            if((DateTime.UtcNow-lastScan).TotalMilliseconds>=750)
+            List<WindowItem> sample;
+            lock(scanGate)
             {
-                cached=Scan(); lastScan=DateTime.UtcNow;
+                sample=cached;
+                if(!scanning&&(DateTime.UtcNow-lastScan).TotalMilliseconds>=750)
+                {
+                    scanning=true;lastScan=DateTime.UtcNow;
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+                        try {var next=Scan();lock(scanGate)cached=next;}
+                        finally{lock(scanGate)scanning=false;}
+                    });
+                }
             }
             groups.Clear();
             foreach(string path in pins) groups[path]=new Group{Key=path,Path=path,Title=Path.GetFileNameWithoutExtension(path)};
-            foreach(var w in cached.Where(x=>String.Equals(x.Device,device,StringComparison.OrdinalIgnoreCase)))
+            foreach(var w in sample.Where(x=>String.Equals(x.Device,device,StringComparison.OrdinalIgnoreCase)))
             {
                 Group g;
                 if(!groups.TryGetValue(w.Key,out g)) groups[w.Key]=g=new Group{Key=w.Key,Path=w.Path,Title=String.IsNullOrEmpty(w.Path)?w.Title:Path.GetFileNameWithoutExtension(w.Path)};
@@ -139,7 +150,7 @@ namespace DesktopScenes
         }
         Image GetIcon(string path)
         {
-            if(String.IsNullOrEmpty(path))return null;
+            if(String.IsNullOrEmpty(path)||path.StartsWith(@"\\",StringComparison.Ordinal))return null;
             Image img;
             if(icons.TryGetValue(path,out img))return img;
             try { using(var icon=Icon.ExtractAssociatedIcon(path)){img=icon==null?SystemIcons.Application.ToBitmap():icon.ToBitmap();} }
@@ -163,7 +174,7 @@ namespace DesktopScenes
             if(openMenu!=null)openMenu.Close();
             var m=new ContextMenuStrip{BackColor=Color.FromArgb(28,40,54),ForeColor=Color.White,Font=new Font("Segoe UI",10f),ShowImageMargin=false};
             openMenu=m;
-            m.Closed+=delegate { if(openMenu==m)openMenu=null;m.Font.Dispose();m.Dispose();layoutKey=null; };
+            m.Closed+=delegate { if(openMenu==m)openMenu=null;var ownedFont=m.Font;m.Dispose();ownedFont.Dispose();layoutKey=null; };
             return m;
         }
         void ShowAll(Control anchor)
