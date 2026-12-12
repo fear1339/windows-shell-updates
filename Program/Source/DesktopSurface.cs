@@ -1088,9 +1088,9 @@ namespace DesktopScenes
             }
 
             // Reserve actual Windows work area while the dock is visible; release it for games or exit.
-            protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible)appbar.Release();geometryKey=null;}
-            protected override void OnHandleDestroyed(EventArgs e){appbar.Release();base.OnHandleDestroyed(e);}
-            protected override void WndProc(ref Message m){if(appbar.IsPositionChange(m.Msg,m.WParam))appbar.InvalidatePosition();base.WndProc(ref m);}
+            protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible&&appbar!=null)appbar.Release();geometryKey=null;}
+            protected override void OnHandleDestroyed(EventArgs e){if(appbar!=null)appbar.Release();base.OnHandleDestroyed(e);}
+            protected override void WndProc(ref Message m){if(appbar!=null){if(appbar.IsExplorerRestart(m.Msg))appbar.ForgetRegistration();else if(appbar.IsPositionChange(m.Msg,m.WParam))appbar.InvalidatePosition();}base.WndProc(ref m);}
             // Single silhouette: no second inset contour conflicting with the rounded region.
             protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);}
             protected override void Dispose(bool disposing)

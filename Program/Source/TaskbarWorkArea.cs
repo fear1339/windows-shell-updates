@@ -11,6 +11,7 @@ namespace DesktopScenes
     {
         const uint New=0, Remove=1, Query=2, Set=3, Bottom=3;
         readonly uint callback=RegisterWindowMessage("DesktopScenes.AppBarPosition.v1");
+        readonly uint explorerRestart=RegisterWindowMessage("TaskbarCreated");
         IntPtr registered;
         Rectangle monitor, reservation;
         int height;
@@ -20,6 +21,8 @@ namespace DesktopScenes
         public bool IsPositionChange(int message,IntPtr wparam)
         {return callback!=0&&message==(int)callback&&wparam.ToInt64()==1;}
         public void InvalidatePosition(){if(!adjusting)dirty=true;}
+        public bool IsExplorerRestart(int msg){return explorerRestart!=0&&msg==(int)explorerRestart;}
+        public void ForgetRegistration(){registered=IntPtr.Zero;reservation=Rectangle.Empty;monitor=Rectangle.Empty;height=0;dirty=true;retry=DateTime.MinValue;}
         static Rectangle Proposed(Rectangle screen,int height)
         {return new Rectangle(screen.Left,screen.Bottom-Math.Min(screen.Height,Math.Max(1,height)),screen.Width,Math.Min(screen.Height,Math.Max(1,height)));}
         public bool TryReserve(IntPtr hwnd,Rectangle screen,int pixels,out Rectangle result)

@@ -35,6 +35,10 @@ namespace DesktopScenes
         string layoutKey;
         bool rebuilding;
         ContextMenuStrip openMenu;
+        readonly System.Windows.Forms.Timer hoverTimer=new System.Windows.Forms.Timer{Interval=100};
+        TaskbarPreview preview;
+        string hoverKey,previewKey;
+        DateTime hoverSince,leaveSince;
         static List<WindowItem> cached = new List<WindowItem>();
         static DateTime lastScan = DateTime.MinValue;
         static readonly object scanGate=new object();
@@ -49,6 +53,7 @@ namespace DesktopScenes
             pinsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DesktopScenes","TaskbarPins",safe+".txt");
             try { if(File.Exists(pinsPath)) pins.AddRange(File.ReadAllLines(pinsPath).Where(ValidPin).Distinct(StringComparer.OrdinalIgnoreCase).Take(64)); } catch {}
             tips.InitialDelay=350; tips.AutoPopDelay=5000;
+            hoverTimer.Tick+=delegate{HoverTick();};hoverTimer.Start();
         }
         static bool ValidPin(string p)
         {
@@ -90,7 +95,7 @@ namespace DesktopScenes
                 {
                     scanning=true;lastScan=DateTime.UtcNow;
                     System.Threading.ThreadPool.QueueUserWorkItem(delegate{
-                        try {var next=Scan();lock(scanGate)cached=next;}
+                        try {var next=Scan();lock(scanGate)cached=next;}catch{}
                         finally{lock(scanGate)scanning=false;}
                     });
                 }
@@ -110,7 +115,7 @@ namespace DesktopScenes
             string key=ClientSize.Width+"|"+ClientSize.Height+"|"+scale+"|"+accent.ToArgb()+"|"+String.Join("|",ordered.Take(visible).ToArray())+"|"+ordered.Count;
             if(key!=layoutKey && openMenu==null)
             {
-                layoutKey=key; rebuilding=true;
+                ClosePreview();layoutKey=key; rebuilding=true;
                 SuspendLayout();
                 try {
                     foreach(var b in buttons){Controls.Remove(b);b.Dispose();}
@@ -159,7 +164,7 @@ namespace DesktopScenes
         }
         void ClickGroup(string key,Control anchor)
         {
-            Group g;if(!groups.TryGetValue(key,out g))return;
+            ClosePreview();Group g;if(!groups.TryGetValue(key,out g))return;
             if(g.Windows.Count==0) Launch(g.Path);
             else if(g.Windows.Count==1) Activate(g.Windows[0],true);
             else ShowGroup(key,anchor);
@@ -171,7 +176,7 @@ namespace DesktopScenes
         }
         ContextMenuStrip Menu()
         {
-            if(openMenu!=null)openMenu.Close();
+            ClosePreview();if(openMenu!=null)openMenu.Close();
             var m=new ContextMenuStrip{BackColor=Color.FromArgb(28,40,54),ForeColor=Color.White,Font=new Font("Segoe UI",10f),ShowImageMargin=false};
             openMenu=m;
             m.Closed+=delegate { if(openMenu==m)openMenu=null;var ownedFont=m.Font;m.Dispose();ownedFont.Dispose();layoutKey=null; };
@@ -263,8 +268,33 @@ namespace DesktopScenes
         }
         protected override void Dispose(bool disposing)
         {
-            if(disposing){if(openMenu!=null)openMenu.Close();tips.Dispose();foreach(var img in icons.Values)img.Dispose();icons.Clear();}
+            if(disposing){hoverTimer.Stop();hoverTimer.Dispose();ClosePreview();if(openMenu!=null)openMenu.Close();tips.Dispose();foreach(var img in icons.Values)img.Dispose();icons.Clear();}
             base.Dispose(disposing);
+        }
+        void ClosePreview(){var p=preview;preview=null;previewKey=null;if(p!=null){p.Close();p.Dispose();}}
+        protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(!Visible)ClosePreview();}
+        void HoverTick()
+        {
+            if(IsDisposed||!Visible||openMenu!=null){ClosePreview();hoverKey=null;return;}
+            var now=DateTime.UtcNow;var cursor=Cursor.Position;
+            var hit=buttons.FirstOrDefault(b=>b.Key!=null&&b.Visible&&b.RectangleToScreen(b.ClientRectangle).Contains(cursor));
+            if(hit==null)
+            {
+                if(preview!=null&&preview.Bounds.Contains(cursor)){leaveSince=now;return;}
+                if(preview!=null&&(now-leaveSince).TotalMilliseconds<350)return;
+                ClosePreview();hoverKey=null;return;
+            }
+            leaveSince=now;
+            if(!String.Equals(hoverKey,hit.Key,StringComparison.OrdinalIgnoreCase)){ClosePreview();hoverKey=hit.Key;hoverSince=now;return;}
+            if(preview!=null|| (now-hoverSince).TotalMilliseconds<450)return;
+            Group g;if(!groups.TryGetValue(hit.Key,out g)||g.Windows.Count==0)return;
+            var entries=g.Windows.Where(StillValid).Take(4).ToArray();if(entries.Length==0)return;
+            try{
+                var items=entries.Select(w=>new TaskbarPreview.Entry{Handle=w.Handle,Title=w.Title,Activate=delegate{ClosePreview();Activate(w,false);}}).ToArray();
+                var screen=Screen.FromControl(hit);var anchor=hit.RectangleToScreen(hit.ClientRectangle);
+                preview=new TaskbarPreview(items,screen.WorkingArea,anchor,scale);previewKey=hit.Key;preview.Show();
+                tips.Hide(hit);
+            }catch{ClosePreview();}
         }
         sealed class TaskButton:Button
         {
