@@ -4,7 +4,7 @@ on:
     branches: ['dev/taskbar-0.4']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -62,3 +62,69 @@ jobs:
             .\TaskbarTests.exe
             if ($LASTEXITCODE -ne 0) { throw 'Taskbar tests failed' }
           } finally { Pop-Location }
+
+      - name: Package immutable test candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path candidate/manifest.json) {
+            Write-Output 'Candidate 0.3.5 already published; do not overwrite a version.'
+            exit 0
+          }
+          $script = Join-Path $env:RUNNER_TEMP 'pack-taskbar-candidate.py'
+          @'
+          import base64, hashlib, io, json, pathlib, stat, sys, zipfile
+          baseline, repo, out = map(pathlib.Path, sys.argv[1:])
+          version = "0.3.5"
+          with zipfile.ZipFile(baseline) as z:
+              if z.testzip() is not None:
+                  raise ValueError("Invalid baseline ZIP")
+              files = {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
+          additions = {
+              "Program/Source/RunningTaskStrip.cs",
+              "Program/Source/TaskbarWorkArea.cs",
+              "Program/Source/TaskbarPreview.cs",
+          }
+          overlays = {}
+          for p in (repo / "Program").rglob("*"):
+              if p.is_file():
+                  name = p.relative_to(repo).as_posix()
+                  if name not in files and name not in additions:
+                      raise ValueError("Unexpected development file: " + name)
+                  overlays[name] = p.read_bytes()
+          if not additions.issubset(overlays):
+              raise ValueError("Missing new taskbar source")
+          files.update(overlays)
+          stream = io.BytesIO()
+          with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for name, data in sorted(files.items()):
+                  info = zipfile.ZipInfo(name, (2020,1,1,0,0,0))
+                  info.create_system = 3
+                  info.external_attr = (stat.S_IFREG | 0o644) << 16
+                  z.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+          package = stream.getvalue()
+          with zipfile.ZipFile(io.BytesIO(package)) as z:
+              assert z.testzip() is None
+              assert set(z.namelist()) == set(files)
+              assert all(z.read(n) == d for n,d in files.items())
+          out.mkdir(exist_ok=False)
+          parts = []
+          for i, offset in enumerate(range(0,len(package),192*1024)):
+              name = f"release-{version}-{i:03}.b64"
+              (out/name).write_bytes(base64.b64encode(package[offset:offset+192*1024]))
+              parts.append(name)
+          digest = hashlib.sha256(package).hexdigest()
+          manifest = {"schema":1,"version":version,"size":len(package),"sha256":digest,"artifact":{"kind":"base64","parts":parts}}
+          (out/"manifest.json").write_text(json.dumps(manifest,indent=2)+"\n",encoding="utf-8")
+          assert b"".join(base64.b64decode((out/p).read_bytes(),validate=True) for p in parts) == package
+          print(f"Candidate {version}: {len(files)} files, {len(package)} bytes; SHA256 {digest}")
+          '@ | Set-Content -Encoding utf8 $script
+          python $script (Join-Path $env:RUNNER_TEMP 'baseline.zip') (Get-Location).Path (Join-Path (Get-Location).Path 'candidate')
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate packaging failed' }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- candidate
+          git commit -m "Publish Windows-compiled taskbar test candidate 0.3.5"
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate commit failed' }
+          git push origin HEAD:refs/heads/dev/taskbar-0.4
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate publish failed' }
