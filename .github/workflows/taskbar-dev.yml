@@ -1,0 +1,64 @@
+name: Taskbar development build
+on:
+  push:
+    branches: ['dev/taskbar-0.4']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore exact release baseline and overlay development sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne '0.3.4') { throw 'Unexpected baseline' }
+          $parts = ($manifest.artifact.parts | ForEach-Object { Get-Content -LiteralPath $_ -Raw }) -join ''
+          $archive = Join-Path $env:RUNNER_TEMP 'baseline.zip'
+          [IO.File]::WriteAllBytes($archive,[Convert]::FromBase64String($parts))
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $manifest.sha256) { throw 'Baseline hash mismatch' }
+          if ((Get-Item $archive).Length -ne $manifest.size) { throw 'Baseline size mismatch' }
+          $out = Join-Path $env:RUNNER_TEMP 'desktop-scenes-build'
+          Expand-Archive -LiteralPath $archive -DestinationPath $out -Force
+          Copy-Item -Path Program\* -Destination (Join-Path $out 'Program') -Recurse -Force
+          "DS_BUILD_ROOT=$out" >> $env:GITHUB_ENV
+      - name: Compile application and diagnostics
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:DS_BUILD_ROOT 'Program')
+          try {
+            cmd.exe /d /c Build.cmd
+            if ($LASTEXITCODE -ne 0) { throw 'Application build failed' }
+            cmd.exe /d /c Build.cmd diagnostics
+            if ($LASTEXITCODE -ne 0) { throw 'Diagnostics build failed' }
+          } finally { Pop-Location }
+      - name: Execute deterministic native UI and taskbar checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location (Join-Path $env:DS_BUILD_ROOT 'Program')
+          try {
+            @'
+          using System;
+          using DesktopScenes;
+          class TestRunner {
+            [STAThread] static int Main(){
+              int failures=0;
+              foreach(var error in DesktopSurfaceManager.DockSelfTest()){Console.Error.WriteLine(error);failures++;}
+              foreach(var error in DesktopSurfaceManager.ModernUiSelfTest()){Console.Error.WriteLine(error);failures++;}
+              foreach(var error in DesktopSurfaceManager.SelfTest()){Console.Error.WriteLine(error);failures++;}
+              Console.WriteLine("Native deterministic failures: "+failures);
+              return failures==0?0:1;
+            }
+          }
+          '@ | Set-Content -Encoding utf8 TaskbarTests.cs
+            $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+            & $csc /nologo /target:exe /out:TaskbarTests.exe /reference:DesktopScenes.exe /reference:System.dll /reference:System.Core.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll TaskbarTests.cs
+            if ($LASTEXITCODE -ne 0) { throw 'Test runner build failed' }
+            .\TaskbarTests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Taskbar tests failed' }
+          } finally { Pop-Location }
