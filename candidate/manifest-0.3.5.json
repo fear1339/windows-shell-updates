@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "version": "0.3.5",
+  "size": 805176,
+  "sha256": "c930eefed0819df923ec9fa762462923d873448dcf479c92db911049630aa34a",
+  "artifact": {
+    "kind": "base64",
+    "parts": [
+      "release-0.3.5-000.b64",
+      "release-0.3.5-001.b64",
+      "release-0.3.5-002.b64",
+      "release-0.3.5-003.b64",
+      "release-0.3.5-004.b64"
+    ]
+  }
+}
