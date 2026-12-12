@@ -57,7 +57,7 @@ namespace DesktopScenes
         }
         static bool ValidPin(string p)
         {
-            try { return !String.IsNullOrWhiteSpace(p) && Path.IsPathRooted(p) && String.Equals(Path.GetExtension(p),".exe",StringComparison.OrdinalIgnoreCase); }
+            try { return !String.IsNullOrWhiteSpace(p)&&p.Length<2048&&p.Length>=4&&Char.IsLetter(p[0])&&p[1]==':'&&(p[2]=='\\'||p[2]=='/')&&p.IndexOf(':',2)<0&&!p.Any(Char.IsControl)&&String.Equals(Path.GetExtension(p),".exe",StringComparison.OrdinalIgnoreCase); }
             catch { return false; }
         }
         bool IsPinned(string p) { return pins.Any(x=>String.Equals(x,p,StringComparison.OrdinalIgnoreCase)); }
@@ -261,7 +261,7 @@ namespace DesktopScenes
         internal static string[] SelfTest()
         {
             var errors=new List<string>();
-            if(ValidPin("relative.exe")||ValidPin(@"C:\test.txt")||!ValidPin(@"C:\app.exe"))errors.Add("taskbar pin path validation");
+            if(ValidPin("relative.exe")||ValidPin(@"C:\test.txt")||ValidPin(@"C:relative.exe")||ValidPin(@"\\server\share\app.exe")||!ValidPin(@"C:\app.exe"))errors.Add("taskbar pin path validation");
             var keys=new[]{"app","APP","other"}.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if(keys.Length!=2)errors.Add("taskbar group identity");
             return errors.ToArray();

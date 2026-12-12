@@ -68,14 +68,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (Test-Path candidate/manifest.json) {
-            Write-Output 'Candidate 0.3.5 already published; do not overwrite a version.'
-            exit 0
+            $current = Get-Content candidate/manifest.json -Raw | ConvertFrom-Json
+            if ($current.version -eq '0.3.6') { Write-Output 'Candidate already published.'; exit 0 }
+            if ($current.version -ne '0.3.5') { throw 'Unexpected candidate version; refusing overwrite' }
           }
           $script = Join-Path $env:RUNNER_TEMP 'pack-taskbar-candidate.py'
           @'
           import base64, hashlib, io, json, pathlib, stat, sys, zipfile
           baseline, repo, out = map(pathlib.Path, sys.argv[1:])
-          version = "0.3.5"
+          version = "0.3.6"
           with zipfile.ZipFile(baseline) as z:
               if z.testzip() is not None:
                   raise ValueError("Invalid baseline ZIP")
@@ -84,6 +85,7 @@ jobs:
               "Program/Source/RunningTaskStrip.cs",
               "Program/Source/TaskbarWorkArea.cs",
               "Program/Source/TaskbarPreview.cs",
+              "Program/Source/TaskbarHotkeys.cs",
           }
           overlays = {}
           for p in (repo / "Program").rglob("*"):
@@ -107,10 +109,23 @@ jobs:
               assert z.testzip() is None
               assert set(z.namelist()) == set(files)
               assert all(z.read(n) == d for n,d in files.items())
-          out.mkdir(exist_ok=False)
+          out.mkdir(exist_ok=True)
+          prior = out/"manifest.json"
+          if prior.exists():
+              old = json.loads(prior.read_text(encoding="utf-8"))
+              assert old["version"] == "0.3.5"
+              old_bytes = b"".join(base64.b64decode((out/p).read_bytes(),validate=True) for p in old["artifact"]["parts"])
+              assert len(old_bytes) == old["size"] and hashlib.sha256(old_bytes).hexdigest() == old["sha256"]
+              history = out/"manifest-0.3.5.json"
+              if history.exists():
+                  assert history.read_bytes() == prior.read_bytes()
+              else:
+                  history.write_bytes(prior.read_bytes())
           parts = []
           for i, offset in enumerate(range(0,len(package),192*1024)):
               name = f"release-{version}-{i:03}.b64"
+              if (out/name).exists():
+                  raise ValueError("Refusing to overwrite immutable candidate part: " + name)
               (out/name).write_bytes(base64.b64encode(package[offset:offset+192*1024]))
               parts.append(name)
           digest = hashlib.sha256(package).hexdigest()
@@ -124,7 +139,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- candidate
-          git commit -m "Publish Windows-compiled taskbar test candidate 0.3.5"
+          git commit -m "Publish Windows-compiled taskbar test candidate 0.3.6"
           if ($LASTEXITCODE -ne 0) { throw 'Candidate commit failed' }
           git push origin HEAD:refs/heads/dev/taskbar-0.4
           if ($LASTEXITCODE -ne 0) { throw 'Candidate publish failed' }

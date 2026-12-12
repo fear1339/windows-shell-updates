@@ -49,6 +49,7 @@ namespace DesktopScenes {
   readonly string token=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");
   readonly object gate=new object(); long revision=1;
   readonly NotifyIcon tray; readonly Control dispatcher; readonly TcpListener listener;
+  TaskbarHotkeys hotkeys;
   readonly DesktopPreferences preferences; DesktopSurfaceManager surface; SnowOverlayManager snow; readonly TaskbarGuard taskbar=new TaskbarGuard(); System.Windows.Forms.Timer surfaceTimer; volatile int visibleDocks; volatile string frameCsv=""; 
   readonly Thread server, sampler, gpuSampler; readonly bool diagnosticMode; bool taskbarPreferenceApplied; DateTime taskbarRetryAfter=DateTime.MinValue;
   static readonly string TaskbarVisiblePath=Path.Combine(DataDir,"taskbar-visible.txt"); volatile bool running=true; volatile Snapshot snapshot; volatile Config config; volatile string happ="";
@@ -75,6 +76,7 @@ namespace DesktopScenes {
    var menu=new ContextMenuStrip();menu.Items.Add("Открыть панель",null,(s,e)=>OpenPanel());menu.Items.Add("Выбрать HAPP.exe",null,(s,e)=>ChooseHapp());menu.Items.Add("Открыть HAPP",null,(s,e)=>{if(!LaunchHapp())ChooseHapp();});menu.Items.Add("Выбрать источник FPS (CSV)",null,(s,e)=>ChooseFrames());menu.Items.Add("Отключить источник FPS",null,(s,e)=>ClearFrames());menu.Items.Add("Штатная панель Windows: показать / скрыть",null,(s,e)=>RunSurfaceAction("toggle_taskbar"));menu.Items.Add("Выход",null,(s,e)=>ExitThread());tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>OpenPanel();
    surface=new DesktopSurfaceManager(preferences.Get,SaveNativePrefs,RunSurfaceAction,OpenPanelRoute,ChooseWallpaper,ChooseHapp);
    snow=new SnowOverlayManager(Log);
+   if(!diagnosticMode)try{hotkeys=new TaskbarHotkeys(HandleTaskbarHotkey,Log);}catch(Exception ex){Log("Taskbar hotkeys: "+ex.Message);}
    surfaceTimer=new System.Windows.Forms.Timer{Interval=500};surfaceTimer.Tick+=(sender,args)=>RefreshNative();surfaceTimer.Start();
    server=new Thread(Serve){IsBackground=true,Name="Local bridge"};sampler=new Thread(SampleLoop){IsBackground=true,Name="System telemetry"};gpuSampler=new Thread(GpuLoop){IsBackground=true,Name="GPU telemetry"};server.Start();gpuSampler.Start();sampler.Start();
   }
@@ -95,10 +97,23 @@ namespace DesktopScenes {
   void OpenPanelRoute(string route){try{string edge=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),"Microsoft","Edge","Application","msedge.exe");if(File.Exists(edge))Process.Start(edge,"--app="+Url()+route);else Process.Start(Url()+route);}catch(Exception e){MessageBox.Show(e.Message);}}
   void ChooseHapp(){using(var dialog=new OpenFileDialog{Title="Выберите установленный HAPP.exe",Filter="HAPP executable (*.exe)|*.exe",CheckFileExists=true}){if(dialog.ShowDialog()!=DialogResult.OK)return;if(!String.Equals(Path.GetFileName(dialog.FileName),"happ.exe",StringComparison.OrdinalIgnoreCase)){MessageBox.Show("Выберите именно happ.exe.");return;}try{File.WriteAllText(HappPath,dialog.FileName,new UTF8Encoding(false));happ=dialog.FileName;}catch(Exception e){MessageBox.Show(e.Message);}}}
   bool LaunchHapp(){try{if(!File.Exists(happ))return false;Process.Start(happ);return true;}catch{return false;}}
-  protected override void ExitThreadCore(){running=false;if(surfaceTimer!=null){surfaceTimer.Stop();surfaceTimer.Dispose();}taskbar.Dispose();if(snow!=null)snow.Dispose();if(surface!=null)surface.Dispose();try{listener.Stop();}catch{}try{File.Delete(SessionPath);}catch{}tray.Visible=false;tray.Dispose();dispatcher.Dispose();base.ExitThreadCore();}
-  protected override void Dispose(bool disposing){if(disposing)taskbar.Dispose();base.Dispose(disposing);}
+  protected override void ExitThreadCore(){running=false;if(hotkeys!=null){hotkeys.Dispose();hotkeys=null;}if(surfaceTimer!=null){surfaceTimer.Stop();surfaceTimer.Dispose();}taskbar.Dispose();if(snow!=null)snow.Dispose();if(surface!=null)surface.Dispose();try{listener.Stop();}catch{}try{File.Delete(SessionPath);}catch{}tray.Visible=false;tray.Dispose();dispatcher.Dispose();base.ExitThreadCore();}
+  protected override void Dispose(bool disposing){if(disposing){if(hotkeys!=null){hotkeys.Dispose();hotkeys=null;}taskbar.Dispose();}base.Dispose(disposing);}
   void Post(Action a){if(!running)return;try{dispatcher.BeginInvoke(a);}catch{}}
+  void HandleTaskbarHotkey(string id){
+   if(!running||surface==null)return;var screen=Screen.FromPoint(Cursor.Position);if(screen==null||!surface.HasVisibleDock(screen.DeviceName))return;
+   switch(id){case "start":surface.ToggleLauncher(screen.DeviceName);break;case "search":surface.ToggleSearch(screen.DeviceName);break;case "files":surface.OpenFiles(screen.DeviceName);break;case "quick":surface.ToggleQuickPanel(screen.DeviceName,false);break;}
+  }
   bool RunSurfaceAction(string id){
+   if(id=="show_native_taskbar"){
+    if(taskbar.Requested)return RunSurfaceAction("toggle_taskbar");
+    taskbarPreferenceApplied=true;
+    if(!diagnosticMode)try{File.WriteAllText(TaskbarVisiblePath,"visible",new UTF8Encoding(false));}catch(Exception ex){Log("Taskbar preference: "+ex.Message);return false;}
+    return true;
+   }
+   if(id=="windows_notifications")return TaskbarHotkeys.OpenWindowsNotifications();
+   if(id=="windows_notification_settings"){try{Process.Start("ms-settings:notifications");return true;}catch{return false;}}
+   if(id=="windows_bluetooth"){try{Process.Start("ms-settings:bluetooth");return true;}catch{return false;}}
    if(id=="toggle_taskbar"){
     string error;bool current;
     current=taskbar.Requested;

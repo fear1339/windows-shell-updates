@@ -26,6 +26,7 @@ namespace DesktopScenes
         readonly Dictionary<string, SurfaceDialog> launchers = new Dictionary<string, SurfaceDialog>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, SurfaceDialog> explorers = new Dictionary<string, SurfaceDialog>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, SurfaceDialog> settings = new Dictionary<string, SurfaceDialog>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, SurfaceDialog> quickPanels = new Dictionary<string, SurfaceDialog>(StringComparer.OrdinalIgnoreCase);
         SystemStatus latest;
         bool disposed;
 
@@ -82,6 +83,7 @@ namespace DesktopScenes
             if (displays == null || displays.Length == 0)
             {
                 foreach (var dock in docks.Values) if (!dock.IsDisposed) dock.Hide();
+                foreach (var key in quickPanels.Keys.ToArray()) ClosePopup(quickPanels,key);
                 return;
             }
             var connected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -99,6 +101,7 @@ namespace DesktopScenes
                         if (docks.TryGetValue(d.name, out dock)) dock.Hide();
                         // Floating launcher/preferences must not cover a game.
                         // The ordinary file window may remain beneath other windows.
+                        ClosePopup(quickPanels,d.name);
                         if (d.fullscreen || d.isGame) { HideInactivePopup(launchers, d.name); HideInactivePopup(settings, d.name); }
                         continue;
                     }
@@ -119,7 +122,7 @@ namespace DesktopScenes
             {
                 docks[removed].Dispose(); docks.Remove(removed);
             }
-            foreach (var map in new[] { launchers, explorers, settings })
+            foreach (var map in new[] { launchers, explorers, settings, quickPanels })
             {
                 foreach (string removed in map.Keys.Where(k => !connected.Contains(k)).ToArray())
                     ClosePopup(map, removed);
@@ -180,6 +183,7 @@ namespace DesktopScenes
         {
             Screen screen=ScreenFor(device);if(screen==null||disposed)return;string key=screen.DeviceName;
             DismissLaunchersExcept(key);
+            foreach(var name in quickPanels.Keys.ToArray())ClosePopup(quickPanels,name);
             SurfaceDialog existing;
             if(launchers.TryGetValue(key,out existing)&&!existing.IsDisposed)
             {
@@ -223,6 +227,16 @@ namespace DesktopScenes
         }
         public void OpenFiles(string device) { ShowPopup(explorers, device, s => new ExplorerWindow(this, s)); }
         public void OpenSettings(string device) { ShowPopup(settings, device, s => new SettingsWindow(this, s)); }
+        internal bool HasVisibleDock(string device){DockWindow dock;return docks.TryGetValue(device,out dock)&&!dock.IsDisposed&&dock.Visible;}
+        internal void ToggleQuickPanel(string device,bool calendar)
+        {
+            var screen=ScreenFor(device);if(screen==null||disposed||!HasVisibleDock(screen.DeviceName))return;
+            string key=screen.DeviceName;SurfaceDialog current;
+            if(quickPanels.TryGetValue(key,out current)&&!current.IsDisposed&&current.Visible&&((QuickPanelWindow)current).CalendarMode==calendar){ClosePopup(quickPanels,key);return;}
+            foreach(var name in quickPanels.Keys.ToArray())ClosePopup(quickPanels,name);
+            DismissLaunchersExcept(null);
+            ShowPopup(quickPanels,key,s=>new QuickPanelWindow(this,s,calendar));
+        }
 
         // Read only on the owning UI thread (the host exposes this via its UI timer).
         public int VisibleDocks
@@ -323,6 +337,8 @@ namespace DesktopScenes
             }
             failures.AddRange(RunningTaskStrip.SelfTest());
             failures.AddRange(TaskbarWorkArea.SelfTest());
+            failures.AddRange(TaskbarHotkeys.SelfTest());
+            failures.AddRange(QuickPanelWindow.SelfTest());
             return failures.ToArray();
         }
 
@@ -337,7 +353,7 @@ namespace DesktopScenes
             disposed = true;
             foreach (DockWindow d in docks.Values.ToArray()) if (!d.IsDisposed) d.Dispose();
             docks.Clear();
-            foreach (var map in new[] { launchers, explorers, settings })
+            foreach (var map in new[] { launchers, explorers, settings, quickPanels })
             {
                 foreach (SurfaceDialog f in map.Values.ToArray()) if (!f.IsDisposed) f.Dispose();
                 map.Clear();
@@ -983,12 +999,12 @@ namespace DesktopScenes
                 browser = Make("browser", "Браузер", delegate { manager.Command("open_browser"); });
                 games = Make("games", "Игры и Stream Deck", delegate { manager.Panel("/games"); });
                 gear = Make("settings", "Настройки монитора", delegate { manager.OpenSettings(device); });
-                network = Make("network", "Сеть", delegate { manager.Command("network"); });
+                network = Make("network", "Сеть и быстрые настройки", delegate { manager.ToggleQuickPanel(device,false); });
                 happ = Make("happ", "HAPP", manager.Happ);
-                sound = Make("sound", "Звук", ShowSound);
+                sound = Make("sound", "Звук и быстрые настройки", delegate { manager.ToggleQuickPanel(device,false); });
                 mic = Make("mic", "Микрофон", delegate { if (!manager.Command("mic")) Notice("Микрофон", "Служба недоступна."); });
                 battery = Make("battery", "Заряд устройств", ShowBatteries);
-                clock = Make("", "Время и дата", delegate { manager.Command("time_settings"); });
+                clock = Make("", "Календарь и уведомления", delegate { manager.ToggleQuickPanel(device,true); });
                 Controls.Add(layout);
                 var buttons = Buttons;
                 for (int i = 0; i < buttons.Length; i++)
@@ -1227,6 +1243,154 @@ namespace DesktopScenes
             {
                 p.Controls.Add(new SurfaceButton(label, action) { AccentColor = Accent, Width = P(w), Height = P(36) });
             }
+        }
+
+
+        // Own controls for real system status and actions. Windows notifications
+        // remain owned by the OS; the panel does not claim to mirror third-party toasts.
+        sealed class QuickPanelWindow : SurfaceDialog
+        {
+            readonly bool calendarMode;
+            internal bool CalendarMode{get{return calendarMode;}}
+            readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer{Interval=100};
+            bool wasDown,closing;
+            int ticks;
+            Label volume,network,peripherals,microphone,monthTitle;
+            SurfaceButton mute,mic,snow;
+            TableLayoutPanel days;
+            DateTime month=new DateTime(DateTime.Today.Year,DateTime.Today.Month,1);
+            [DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
+            static bool MousePressed(){return (GetAsyncKeyState(1)&0x8000)!=0||(GetAsyncKeyState(2)&0x8000)!=0;}
+            public QuickPanelWindow(DesktopSurfaceManager manager,Screen screen,bool calendar)
+                :base(manager,screen,calendar?"Календарь и уведомления":"Быстрые настройки",calendar?430:520,calendar?440:510)
+            {
+                calendarMode=calendar;
+                Rectangle work=manager.ExplorerWorkArea(screen);
+                Bounds=new Rectangle(Math.Max(work.Left,work.Right-Width-P(12)),Math.Max(work.Top,work.Bottom-Height-P(12)),Math.Min(Width,work.Width),Math.Min(Height,work.Height));
+                if(calendar)BuildCalendar();else BuildControls();
+                wasDown=MousePressed();
+                timer.Tick+=delegate{
+                    if(closing||!Visible)return;bool down=MousePressed();
+                    if(OutsidePress(down,wasDown,Bounds.Contains(Cursor.Position),Manager.OnDock(Cursor.Position))){Close();return;}
+                    wasDown=down;if(++ticks%5==0&&!calendarMode)RefreshStatus();
+                };
+                Shown+=delegate{wasDown=MousePressed();timer.Start();};
+                Deactivate+=delegate{if(!closing&&IsHandleCreated)try{BeginInvoke((Action)delegate{if(!closing&&Visible&&!ContainsFocus&&!(MousePressed()&&Manager.OnDock(Cursor.Position)))Close();});}catch(InvalidOperationException){}};
+            }
+            TableLayoutPanel Grid(int cols,int rows)
+            {
+                var grid=new TableLayoutPanel{Dock=DockStyle.Fill,BackColor=Theme.Base,ColumnCount=cols,RowCount=rows,Margin=Padding.Empty,Padding=Padding.Empty};
+                for(int i=0;i<cols;i++)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/cols));
+                for(int i=0;i<rows;i++)grid.RowStyles.Add(new RowStyle(SizeType.Percent,100f/rows));
+                return grid;
+            }
+            Label Readout(string text)
+            {
+                return new Label{Text=text,Font=Theme.Strong,ForeColor=Theme.Text,BackColor=Theme.Card,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true,Padding=new Padding(P(8),0,P(5),0),Margin=new Padding(P(3))};
+            }
+            SurfaceButton Tile(string label,Action action)
+            {
+                return new SurfaceButton(label,action){AccentColor=Accent,Font=Theme.Body,Dock=DockStyle.Fill,Margin=new Padding(P(3)),GlyphScale=Dpi};
+            }
+            void Wide(TableLayoutPanel g,Control c,int row){g.Controls.Add(c,0,row);g.SetColumnSpan(c,g.ColumnCount);}
+            void Act(string id,bool close)
+            {
+                if(close)Close();
+                if(!Manager.Command(id))Notice("Быстрые настройки","Действие недоступно. Проверьте устройство или настройки Windows.");
+            }
+            void SetMode(string mode)
+            {
+                try{var p=Manager.Pref(Device);p.mode=mode;Manager.Save(Device,p);Close();}
+                catch(Exception e){Notice("Режим монитора",e.Message);}
+            }
+            void ToggleSnow()
+            {
+                try{var p=Manager.Pref(Device);p.snow=!p.snow;Manager.Save(Device,p);RefreshStatus();}
+                catch(Exception e){Notice("Снег",e.Message);}
+            }
+            void BuildControls()
+            {
+                var grid=Grid(3,10);Content.Controls.Add(grid);
+                volume=Readout("Звук: нет данных");Wide(grid,volume,0);
+                grid.Controls.Add(Tile("Тише",delegate{Act("volume_down",false);}),0,1);
+                mute=Tile("Без звука",delegate{Act("output_mute",false);});grid.Controls.Add(mute,1,1);
+                grid.Controls.Add(Tile("Громче",delegate{Act("volume_up",false);}),2,1);
+                network=Readout("Сеть: нет данных");grid.Controls.Add(network,0,2);grid.SetColumnSpan(network,2);
+                grid.Controls.Add(Tile("Сеть Windows",delegate{Act("network",true);}),2,2);
+                microphone=Readout("Микрофон: нет данных");grid.Controls.Add(microphone,0,3);grid.SetColumnSpan(microphone,2);
+                mic=Tile("Микрофон",delegate{Act("mic",false);});grid.Controls.Add(mic,2,3);
+                peripherals=Readout("Заряд: нет данных");grid.Controls.Add(peripherals,0,4);grid.SetColumnSpan(peripherals,2);
+                grid.Controls.Add(Tile("Bluetooth",delegate{Act("windows_bluetooth",true);}),2,4);
+                grid.Controls.Add(Tile("Открыть HAPP",delegate{Close();Manager.Happ();}),0,5);
+                grid.Controls.Add(Tile("Wi-Fi",delegate{Act("wifi",true);}),1,5);
+                grid.Controls.Add(Tile("Звук Windows",delegate{Act("audio",true);}),2,5);
+                grid.Controls.Add(Tile("Рабочий",delegate{SetMode("desktop");}),0,6);
+                grid.Controls.Add(Tile("Игровой",delegate{SetMode("game");}),1,6);
+                grid.Controls.Add(Tile("Дизайнер",delegate{SetMode("design");}),2,6);
+                snow=Tile("Снег",ToggleSnow);grid.Controls.Add(snow,0,7);
+                grid.Controls.Add(Tile("Оформление",delegate{Close();Manager.OpenSettings(Device);}),1,7);
+                grid.Controls.Add(Tile("Stream Deck",delegate{Close();Manager.Panel("/games");}),2,7);
+                Wide(grid,Tile("Вернуть штатную панель Windows",delegate{Act("show_native_taskbar",true);}),8);
+                Wide(grid,Info("Ctrl+Alt+Shift: F7 Пуск · F8 поиск · F9 файлы · F10 настройки · F11 восстановление"),9);
+                RefreshStatus();
+            }
+            void RefreshStatus()
+            {
+                if(volume==null)return;var s=Manager.CurrentStatus;
+                int? v=s==null?(int?)null:s.volume;bool? m=s==null?(bool?)null:s.outputMuted;
+                volume.Text="Звук: "+(m==true?"выключен":v.HasValue?v.Value+"%":"нет данных")+(s!=null&&!String.IsNullOrEmpty(s.outputName)?"  ·  "+s.outputName:"");
+                mute.Enabled=m.HasValue;mute.Text=m==true?"Включить":"Без звука";
+                network.Text="Сеть: "+(s==null||String.IsNullOrWhiteSpace(s.network)?"нет данных":s.network);
+                bool? mm=s==null?(bool?)null:s.micMuted;
+                microphone.Text="Микрофон: "+(!mm.HasValue?"нет данных":mm.Value?"выключен":"включён");
+                mic.Enabled=mm.HasValue;mic.Text=mm==true?"Включить":"Выключить";
+                var readings=s!=null&&s.batteries!=null?s.batteries.Where(b=>b!=null&&b.percent.HasValue).ToArray():new BatteryReading[0];
+                peripherals.Text=readings.Length==0?"Заряд устройств: нет данных":String.Join("  ·  ",readings.Take(3).Select(b=>(b.name??"Устройство")+" "+b.percent.Value+"%").ToArray());
+                var p=Manager.Pref(Device);snow.Text=p.snow?"Снег: вкл.":"Снег: выкл.";
+            }
+            static int MondayOffset(DateTime first){return ((int)first.DayOfWeek+6)%7;}
+            void BuildCalendar()
+            {
+                var grid=Grid(1,1);grid.RowCount=5;grid.RowStyles.Clear();
+                grid.RowStyles.Add(new RowStyle(SizeType.Percent,14));grid.RowStyles.Add(new RowStyle(SizeType.Percent,58));
+                grid.RowStyles.Add(new RowStyle(SizeType.Percent,12));grid.RowStyles.Add(new RowStyle(SizeType.Percent,10));grid.RowStyles.Add(new RowStyle(SizeType.Percent,6));
+                Content.Controls.Add(grid);
+                var nav=Grid(3,1);nav.ColumnStyles.Clear();nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));nav.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,20));
+                nav.Controls.Add(Tile("‹",delegate{MoveMonth(-1);}),0,0);
+                monthTitle=Readout("");monthTitle.TextAlign=ContentAlignment.MiddleCenter;nav.Controls.Add(monthTitle,1,0);
+                nav.Controls.Add(Tile("›",delegate{MoveMonth(1);}),2,0);grid.Controls.Add(nav,0,0);
+                days=Grid(7,7);grid.Controls.Add(days,0,1);RenderMonth();
+                grid.Controls.Add(Tile("Открыть уведомления Windows",delegate{Act("windows_notifications",true);}),0,2);
+                grid.Controls.Add(Tile("Настройки уведомлений Windows",delegate{Act("windows_notification_settings",true);}),0,3);
+                grid.Controls.Add(Info("Уведомления приложений отображает Windows."),0,4);
+            }
+            void MoveMonth(int step)
+            {
+                var next=month.AddMonths(step);if(next.Year<1900||next.Year>2100)return;month=next;RenderMonth();
+            }
+            void RenderMonth()
+            {
+                if(days==null)return;days.SuspendLayout();
+                foreach(Control c in days.Controls.Cast<Control>().ToArray()){days.Controls.Remove(c);c.Dispose();}
+                monthTitle.Text=month.ToString("MMMM yyyy",CultureInfo.GetCultureInfo("ru-RU"));
+                string[] week={"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
+                for(int i=0;i<7;i++)days.Controls.Add(new Label{Text=week[i],ForeColor=Theme.Muted,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty},i,0);
+                int offset=MondayOffset(month),count=DateTime.DaysInMonth(month.Year,month.Month);
+                for(int i=0;i<42;i++)
+                {
+                    int d=i-offset+1;bool valid=d>=1&&d<=count;bool today=valid&&month.Year==DateTime.Today.Year&&month.Month==DateTime.Today.Month&&d==DateTime.Today.Day;
+                    days.Controls.Add(new Label{Text=valid?d.ToString(CultureInfo.InvariantCulture):"",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Margin=new Padding(P(1)),BackColor=today?Accent:Theme.Card,ForeColor=today?Theme.Contrast(Accent):Theme.Text},i%7,1+i/7);
+                }
+                days.ResumeLayout(true);
+            }
+            internal static string[] SelfTest()
+            {
+                var errors=new List<string>();
+                if(MondayOffset(new DateTime(2026,12,1))!=1||MondayOffset(new DateTime(2026,6,1))!=0||MondayOffset(new DateTime(2026,2,1))!=6)errors.Add("calendar Monday-first offset");
+                if(DateTime.DaysInMonth(2028,2)!=29||DateTime.DaysInMonth(2026,2)!=28)errors.Add("calendar leap year");
+                return errors.ToArray();
+            }
+            protected override void Dispose(bool disposing){if(disposing){closing=true;if(timer!=null){timer.Stop();timer.Dispose();}}base.Dispose(disposing);}
         }
 
         // Native custom controls share one visual language; standard white list scrollbars
